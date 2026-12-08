@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.4.1 — 2026-12-08
+### 修复
+- **Zotero 没开时连接器整个不可用，且不会自行恢复**（所有工具报 `WinError 10061 目标计算机积极拒绝`）。两个原因：
+  - 登录时「顺带启动 Zotero」从未生效：判断 Zotero 是否在运行用的是「进程名以 zotero 开头」，
+    ZoteroMCP 自己的 `ZoteroMCP.exe` 也符合，于是每次都以为 Zotero 已开着。现在只认 `zotero.exe` / `zotero`。
+  - Zotero 中途被关掉后，看门狗只等待不处理。现在会自动重新启动 Zotero（后台启动，最多每 10 分钟一次），并在控制面板的事件记录里写一条。
+
+- **Mac 版所有 HTTPS 请求报 `CERTIFICATE_VERIFY_FAILED: unable to get local issuer certificate`**（下载 ngrok、设置 IP 白名单、授权模式查询公网 IP 都失败）。
+  Mac 打包版里的 Python 不读取 macOS 钥匙串，自带的默认证书文件在用户电脑上也不存在。现在启动时改用随程序打包的 certifi 证书，
+  并传给服务器子进程。Windows 版使用系统证书库，不受影响；用户自己设置了 `SSL_CERT_FILE` 时保持不变。
+
+- **授权模式报「无法获取本机公网 IP」后无路可走。** 查询公网 IP 的服务从 2 个增加到 5 个，HTTPS 全部失败时再用一个普通 HTTP 服务兜底；
+  失败时报错里写明真实原因并记入日志；仍然查不到时，面板让你手动填入公网 IP（只接受单个公网 IPv4，内网地址会被拒绝）。
+
+### 测试
+- `tests/test_public_ip.py`：HTTPS 失败时用 HTTP 兜底；全部失败时报出真实原因；拒绝非 IP 的返回内容；手动填写只接受公网 IPv4，且不再自动查询。
+- `tests/test_tls.py`：没有系统证书时改用 certifi，且证书能被正常加载；保留用户自己的 `SSL_CERT_FILE`；Windows 不改动。
+- `tests/test_zotero_launch.py`：ZoteroMCP 进程不再被误认为 Zotero；只有连接器在运行时会启动 Zotero；看门狗重启 Zotero 的频率限制。
+
 ## 1.4.0 — 2026-11-16
 ### 新增
 - **本机 stdio 模式** `ZoteroMCP.exe serve-stdio`，供 DeepSeek Harness 等本机 AI 客户端使用。工具与隧道服务器相同

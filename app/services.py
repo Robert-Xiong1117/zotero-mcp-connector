@@ -8,7 +8,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import bridge
+from . import autostart, bridge
 from . import config as cfgmod
 from . import ngrok, providers
 from .paths import IS_WIN, logs_dir, self_command
@@ -48,16 +48,45 @@ def http_json(url: str, timeout: float = 3.0):
         return None
 
 
-def public_ip() -> str:
-    for url in ("https://api.ipify.org", "https://ifconfig.me/ip"):
+PUBLIC_IP_SERVICES = (
+    "https://api.ipify.org",
+    "https://ifconfig.me/ip",
+    "https://icanhazip.com",
+    "https://checkip.amazonaws.com",
+    # Last resort, over plain HTTP: still answers when HTTPS fails (e.g. a machine without CA certificates).
+    # The address is not secret; a forged answer would only open the allow-list to a wrong IP for 15 minutes.
+    "http://checkip.amazonaws.com",
+)
+
+
+def valid_public_ipv4(value: str):
+    """The address as a string if it is one public IPv4 address, else None."""
+    import ipaddress
+    try:
+        ip = ipaddress.IPv4Address((value or "").strip())
+    except ValueError:
+        return None
+    return str(ip) if ip.is_global else None
+
+
+def lookup_public_ip() -> tuple:
+    """(ip, errors): this machine's public IPv4 address, or "" plus why each service failed."""
+    errors = []
+    for url in PUBLIC_IP_SERVICES:
         try:
             with urllib.request.urlopen(url, timeout=10) as r:
-                ip = r.read().decode().strip()
-                if ip.count(".") == 3:
-                    return ip
-        except Exception:
-            continue
-    return ""
+                ip = valid_public_ipv4(r.read().decode(errors="replace")[:64])
+            if ip:
+                return ip, errors
+            errors.append(f"{url}: 返回的不是公网 IPv4 地址")
+        except Exception as e:
+            errors.append(f"{url}: {type(e).__name__}: {e}")
+    log.warning("public IP lookup failed: %s", "; ".join(errors))
+    return "", errors
+
+
+def public_ip() -> str:
+    return lookup_public_ip()[0]
 
 
 class Services:
@@ -69,8 +98,21 @@ class Services:
         self.events = []          # short history shown in the panel
         self._stop = threading.Event()
         self._providers_tried = 0.0
+        self._zotero_launch_tried = 0.0
+        self.last_ip_errors = []
 
     # ---------- helpers ----------
+    ZOTERO_RELAUNCH_INTERVAL = 600   # seconds; gives a slow start time to finish and doesn't fight a user who quit it
+
+    def relaunch_zotero_if_down(self, st: dict) -> None:
+        """Every tool needs Zotero's local API, so a closed Zotero makes the connector useless:
+        start it again, at most once every ten minutes."""
+        if st.get("zotero") == 200 or time.time() - self._zotero_launch_tried < self.ZOTERO_RELAUNCH_INTERVAL:
+            return
+        self._zotero_launch_tried = time.time()
+        if autostart.launch_zotero_if_needed():
+            self.note("Zotero 未运行，已自动启动")
+
     def note(self, msg: str) -> None:
         stamp = time.strftime("%H:%M:%S")
         self.events.append(f"{stamp}  {msg}")
@@ -209,10 +251,17 @@ class Services:
             self.tunnel = ngrok.start(cfg)
 
     # ---------- auth mode ----------
-    def enter_auth_mode(self, minutes: int = 15) -> str:
-        ip = public_ip()
-        if not ip:
-            return ""
+    def enter_auth_mode(self, minutes: int = 15, ip: str = None) -> str:
+        """Allow this machine's public IP for `minutes`. `ip`, when given, is one the user typed in
+        (used when every lookup service fails); it must be a single public IPv4 address."""
+        if ip:
+            ip = valid_public_ipv4(ip)
+            if not ip:
+                raise ValueError("请填写一个公网 IPv4 地址（例如 211.234.10.20），不能是 192.168.x.x、10.x.x.x 这类内网地址")
+        else:
+            ip, self.last_ip_errors = lookup_public_ip()
+            if not ip:
+                return ""
         cfg = cfgmod.load()
         cfg.auth_mode_ip = ip
         cfg.auth_mode_until = time.time() + minutes * 60
@@ -299,7 +348,7 @@ class Services:
                     if cfg.configured and not cfg.paused:
                         st = self.status()
                         if st["zotero"] != 200:
-                            pass  # wait for Zotero; nothing useful to restart
+                            self.relaunch_zotero_if_down(st)   # server/tunnel can't help until Zotero is back
                         elif not (st["server"] and st["tunnel"]):
                             self.note("检测到异常，自动重启")
                             self.start()

@@ -109,6 +109,8 @@ def _manager(argv):
 def main():
     import multiprocessing
     multiprocessing.freeze_support()
+    from .tls import ensure_ca_bundle
+    ensure_ca_bundle()        # before any HTTPS: the macOS build has no CA file of its own
     argv = sys.argv[1:]
     if argv and argv[0] == "serve-mcp":
         _serve_mcp(argv[1:])
