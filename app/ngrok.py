@@ -70,15 +70,34 @@ def policy_path() -> Path:
     return config_dir() / "ngrok-policy.yml"
 
 
+def _auth_mode_ip(cfg: Config) -> str:
+    """The authorisation-mode IP while the mode is on, as a plain IPv4 address; "" otherwise.
+    Re-validated here because it is written into the policy file verbatim."""
+    import ipaddress
+    if not (cfg.auth_mode_ip and cfg.auth_mode_until > time.time()):
+        return ""
+    try:
+        return str(ipaddress.IPv4Address(cfg.auth_mode_ip.strip()))
+    except ValueError:
+        return ""
+
+
 def write_policy(cfg: Config) -> Path:
     from .providers import allow_list
     allow = allow_list(cfg)
-    if cfg.auth_mode_ip and cfg.auth_mode_until > time.time():
-        allow.append(f"{cfg.auth_mode_ip}/32")
+    auth_ip = _auth_mode_ip(cfg)
+    if auth_ip:
+        allow.append(f"{auth_ip}/32")
     # A deny rule with inCidrRanges instead of the restrict-ips action: restrict-ips allows at most 10
     # entries on ngrok's plans (ERR_NGROK_2218), ChatGPT alone publishes ~290 ranges.
     cidrs = ", ".join(f"'{c}'" for c in allow)
     expr = " || ".join(f"req.url.path.startsWith('{p}')" for p in cfg.login_paths)
+    if auth_ip:
+        # The OAuth page opens in embedded web views (Claude desktop, the Office add-in) that never show a
+        # Basic Auth dialog, so sign-in stopped at "401 Unauthorized". During authorisation mode this IP
+        # is the only extra address allowed in and the login page still asks for the admin password, so
+        # it skips the first factor. Everyone else, and this IP once the mode ends, still gets basic-auth.
+        expr = f"({expr}) && !inCidrRanges(conn.client_ip, ['{auth_ip}/32'])"
     yaml = (
         "on_http_request:\n"
         "  - expressions:\n"
