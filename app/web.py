@@ -8,7 +8,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, autostart, backup, ngrok
+from . import __version__, autostart, backup, cloudflare, ngrok
 from . import config as cfgmod
 from .paths import IS_MAC, IS_WIN, logs_dir
 from .panel_html import PAGE
@@ -89,7 +89,10 @@ class Panel:
                 if path == "/api/status":
                     st = panel.services.status()
                     st["autostart"] = autostart.is_enabled()
-                    st["ngrok_version"] = ngrok.version()
+                    c = cfgmod.load()
+                    st["tunnel_kind"] = c.tunnel
+                    st["cf_hostname"] = c.cf_hostname
+                    st["ngrok_version"] = cloudflare.version() if c.tunnel == "cloudflare" else ngrok.version()
                     return self._send(200, st)
                 if path == "/api/ai4paper":
                     from .ai4paper import DEFAULT_TOOLS, RISKY_TOOLS, WRITE_TOOLS
@@ -133,8 +136,11 @@ class Panel:
                     return self._send(200, {"command": cmd[0], "args": args, "deepseek_yml": yml, "json": generic})
                 if path == "/api/credentials":
                     c = cfgmod.load()
-                    return self._send(200, {"basic_user": c.basic_user, "basic_password": c.basic_password,
-                                            "admin_password": c.admin_password, "domain": c.domain})
+                    cf = c.tunnel == "cloudflare"
+                    return self._send(200, {"basic_user": "" if cf else c.basic_user,
+                                            "basic_password": "" if cf else c.basic_password,
+                                            "admin_password": c.admin_password, "domain": c.public_host,
+                                            "tunnel": c.tunnel})
                 return self._send(404, {"error": "not found"})
 
             def do_POST(self):
@@ -161,6 +167,25 @@ class Panel:
                         cfgmod.save(c)
                         threading.Thread(target=panel._first_start, daemon=True).start()
                         return self._send(200, {"ok": True})
+                    if path == "/api/setup-cloudflare":
+                        c = cfgmod.load()
+                        token = (data.get("api_token") or "").strip() or c.cf_api_token
+                        host = cloudflare.normalize_hostname(data.get("hostname") or c.cf_hostname)
+                        c.cf_api_token, c.cf_hostname = token, host
+                        c.ensure_secrets()
+                        cloudflare.provision(c, progress=svc.note)     # raises CloudflareError with a readable reason
+                        c.tunnel = "cloudflare"
+                        cfgmod.save(c)
+                        threading.Thread(target=panel._first_start_cloudflare, daemon=True).start()
+                        return self._send(200, {"ok": True, "url": f"{c.public_url}/mcp"})
+                    if path == "/api/use-ngrok":
+                        c = cfgmod.load()
+                        if not (c.ngrok_authtoken and c.domain):
+                            return self._send(400, {"error": "还没有 ngrok 设置，无法切回"})
+                        c.tunnel = "ngrok"
+                        cfgmod.save(c)
+                        threading.Thread(target=svc.start, daemon=True).start()
+                        return self._send(200, {"ok": True, "url": f"{c.public_url}/mcp"})
                     if path == "/api/import-legacy":
                         c = cfgmod.import_legacy(data.get("folder", ""))
                         cfgmod.save(c)
@@ -228,13 +253,24 @@ class Panel:
                             subprocess.Popen(["open", d])
                         return self._send(200, {"ok": True})
                     return self._send(404, {"error": "not found"})
-                except ValueError as e:
+                except (ValueError, cloudflare.CloudflareError) as e:
                     return self._send(400, {"error": str(e)})
                 except Exception as e:
                     return self._send(500, {"error": f"{type(e).__name__}: {e}"})
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", self.port), H)
         threading.Thread(target=self.httpd.serve_forever, daemon=True, name="panel").start()
+
+    def _first_start_cloudflare(self) -> None:
+        svc = self.services
+        try:
+            svc.note("正在准备 cloudflared…")
+            cloudflare.ensure_installed(svc.note)
+            autostart.enable()
+            if svc.start():
+                svc.enter_auth_mode(30)
+        except Exception as e:
+            svc.note(f"Cloudflare 首次启动失败：{e}")
 
     def _first_start(self) -> None:
         svc = self.services

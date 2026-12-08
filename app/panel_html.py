@@ -37,7 +37,15 @@ details summary{cursor:pointer;color:var(--muted)}
   <label>固定域名 <small>dashboard.ngrok.com → Domains，例如 xxx.ngrok-free.dev</small></label>
   <input type="text" id="dom" placeholder="xxxx.ngrok-free.dev">
   <div class="btns" style="margin-top:12px"><button class="primary" id="btnSetup">保存并启动</button></div>
-  <details style="margin-top:12px"><summary>从旧版脚本迁移（E:\zotero_mcp）</summary>
+  <details style="margin-top:12px"><summary>改用 Cloudflare 隧道（自己的域名，没有 ngrok 提示页）</summary>
+    <div class="note">需要一个已添加到 Cloudflare（免费套餐）的域名。程序会自动创建隧道、DNS 记录、IP 白名单和防火墙规则；登录页平时完全关闭，只在授权模式下对你的 IP 开放。</div>
+    <label>主机名 <small>你在 Cloudflare 上的域名下的一个子域名，例如 zotero.example.com</small></label>
+    <input type="text" id="cfHost0" placeholder="zotero.example.com">
+    <label>Cloudflare API 令牌 <small>权限：Cloudflare Tunnel、Account Filter Lists、DNS、Zone WAF（均为 Edit）</small></label>
+    <input type="password" id="cfTok0" autocomplete="off" placeholder="">
+    <div class="btns" style="margin-top:8px"><button class="primary" id="btnCf0">配置 Cloudflare 并启动</button></div>
+  </details>
+  <details style="margin-top:8px"><summary>从旧版脚本迁移（E:\zotero_mcp）</summary>
     <label>旧版文件夹</label><input type="text" id="legacy" value="E:\zotero_mcp">
     <div class="note">会读取旧的管理员密码和第一道用户名密码，沿用后 claude.ai 连接器无需改 URL。迁移前请先停止旧版（运行 stop.ps1 和 remove-autostart.cmd）。</div>
     <div class="btns" style="margin-top:8px"><button id="btnLegacy">读取旧版配置</button></div>
@@ -53,7 +61,7 @@ details summary{cursor:pointer;color:var(--muted)}
   <div class="card"><h2>状态</h2><div class="rows">
     <div><span><span class="dot" id="d_zotero"></span>Zotero 本地 API</span><span class="v" id="v_zotero">…</span></div>
     <div><span><span class="dot" id="d_server"></span>MCP 服务器（仅本机）</span><span class="v" id="v_server">…</span></div>
-    <div><span><span class="dot" id="d_tunnel"></span>ngrok 隧道</span><span class="v" id="v_tunnel">…</span></div>
+    <div><span><span class="dot" id="d_tunnel"></span><span id="tunnelLabel">隧道</span></span><span class="v" id="v_tunnel">…</span></div>
     <div><span><span class="dot" id="d_auth"></span>白名单</span><span class="v" id="v_auth">…</span></div>
     <div><span><span class="dot" id="d_ai4"></span>AI4Paper 代理</span><span class="v" id="v_ai4">…</span></div>
     <div><span><span class="dot" id="d_bridge"></span>Zotero 桥接插件</span><span class="v" id="v_bridge">…</span></div>
@@ -66,6 +74,19 @@ details summary{cursor:pointer;color:var(--muted)}
     <button class="primary" id="btnStart">启动 / 重启</button><button id="btnStop">停止</button>
     <button id="btnAuth">进入授权模式 15 分钟</button><button id="btnAuthEnd" class="hide">结束授权模式</button>
   </div><div class="note">授权模式：临时放行本机公网 IP，用于在 claude.ai 首次连接或重新授权；到时自动恢复，只留 Anthropic 的 IP。</div></div>
+
+  <div class="card"><h2>隧道</h2>
+    <div class="note" style="margin-top:0" id="tunnelNow"></div>
+    <details style="margin-top:8px"><summary>Cloudflare 隧道设置（没有 ngrok 提示页）</summary>
+    <div class="note">切换后连接器 URL 会变成你的域名，需要在 claude.ai 里用新地址重新添加一次连接器。登录页平时完全关闭，只在授权模式下对你的 IP 开放，所以不再需要第一道凭证。</div>
+    <label>主机名 <small>你在 Cloudflare 上的域名下的一个子域名，例如 zotero.example.com</small></label>
+    <input type="text" id="cfHost" placeholder="zotero.example.com">
+    <label>Cloudflare API 令牌 <small>权限：Cloudflare Tunnel、Account Filter Lists、DNS、Zone WAF（均为 Edit）</small></label>
+    <input type="password" id="cfTok" autocomplete="off" placeholder="已保存时可留空">
+    <div class="btns" style="margin-top:8px"><button class="primary" id="btnCf">配置 / 修复 Cloudflare</button></div>
+    <div class="btns" style="margin-top:8px"><button id="btnUseNgrok" class="hide">切回 ngrok</button></div>
+    </details>
+  </div>
 
   <div class="card"><h2>其他 AI 平台</h2>
     <label><input type="checkbox" id="oaOn"> 允许 ChatGPT 访问（自定义连接器 / 开发者模式）</label>
@@ -116,7 +137,7 @@ details summary{cursor:pointer;color:var(--muted)}
 
   <div class="card"><h2>设置</h2>
     <label><input type="checkbox" id="auto"> 开机自动启动（同时会打开 Zotero）</label>
-    <details style="margin-top:10px"><summary>查看登录凭证（授权时使用）</summary><div class="cred" id="cred" style="margin-top:8px"></div></details>
+    <details id="credDetails" style="margin-top:10px"><summary>查看登录凭证（授权时使用）</summary><div class="cred" id="cred" style="margin-top:8px"></div></details>
     <details style="margin-top:10px"><summary>导出配置包（换电脑用）</summary>
       <label>设置口令 <small>至少 8 位，导入时需要</small></label><input type="password" id="expPw">
       <div class="btns" style="margin-top:8px"><button id="btnExport">导出 .zmcp</button></div>
@@ -145,6 +166,9 @@ async function refresh(){try{const s=await api("/api/status");
   (s.openai&&s.openai.enabled?`Anthropic + ChatGPT（${s.openai.count} 段）`:"仅 Anthropic"));
  if(s.openai&&document.activeElement!==$("oaOn")){$("oaOn").checked=s.openai.enabled;
   $("oaMsg").textContent=s.openai.enabled?`已放行 ChatGPT：${s.openai.count} 个 IP 段，OpenAI 发布于 ${s.openai.list_time}，每天自动检查更新。`:"未开启：ChatGPT 的请求会被白名单拦截。"}
+ const cf=s.tunnel_kind=="cloudflare";$("tunnelLabel").textContent=cf?"Cloudflare 隧道":"ngrok 隧道";
+ $("tunnelNow").textContent=cf?("当前：Cloudflare 隧道（"+s.cf_hostname+"）"):"当前：ngrok 隧道";
+ $("btnUseNgrok").classList.toggle("hide",!cf);if(cf&&!$("cfHost").value)$("cfHost").value=s.cf_hostname||"";
  $("btnAuth").classList.toggle("hide",authOn);$("btnAuthEnd").classList.toggle("hide",!authOn);
  if(document.activeElement!==$("url"))$("url").value=s.url;
  $("reqs").innerHTML=(s.requests.length?s.requests:[{time:"",method:"",path:"（暂无）",status:"",from:""}]).map(q=>`<tr><td>${q.time}</td><td>${q.method}</td><td>${q.path}</td><td>${q.status}</td><td>${q.from}</td></tr>`).join("");
@@ -157,6 +181,11 @@ async function refresh(){try{const s=await api("/api/status");
  $("auto").checked=s.autostart;$("ver").textContent="版本 __VERSION__ · "+(s.ngrok_version||"ngrok 未安装");
 }catch(e){$("summary").textContent="面板连接中断："+e.message}}
 async function act(btn,fn){btn.disabled=true;try{await fn()}catch(e){alert(e.message)}finally{btn.disabled=false;refresh()}}
+async function cfSetup(host,tok){const r=await api("/api/setup-cloudflare",{hostname:host.trim(),api_token:tok.trim()});
+  alert("Cloudflare 已配置。\n新的连接器 URL："+r.url+"\n\n请在 claude.ai → 设置 → 连接器 中用这个新地址重新添加连接器。授权模式会自动开启 30 分钟。")}
+$("btnCf0").onclick=e=>act(e.target,()=>cfSetup($("cfHost0").value,$("cfTok0").value));
+$("btnCf").onclick=e=>act(e.target,()=>cfSetup($("cfHost").value,$("cfTok").value));
+$("btnUseNgrok").onclick=e=>act(e.target,async()=>{const r=await api("/api/use-ngrok",{});alert("已切回 ngrok。连接器 URL："+r.url)});
 $("btnSetup").onclick=e=>act(e.target,()=>api("/api/setup",{ngrok_authtoken:$("tok").value,domain:$("dom").value}));
 $("btnLegacy").onclick=e=>act(e.target,async()=>{const r=await api("/api/import-legacy",{folder:$("legacy").value});if(r.domain&&!$("dom").value)$("dom").value=r.domain;alert(`已读取：域名 ${r.domain||"无"}；管理员密码 ${r.found_password?"有":"无"}；第一道凭证 ${r.found_basic?"有":"无"}。\n请填写 ngrok Authtoken 后点「保存并启动」。`)});
 $("btnImport").onclick=e=>act(e.target,async()=>{const f=$("impFile").files[0];if(!f)throw new Error("请选择配置包");const r=await fetch("/api/import",{method:"POST",headers:{"X-Token":T,"X-Passphrase":$("impPw").value},body:await f.arrayBuffer()});if(!r.ok)throw new Error((await r.json()).error)});
@@ -175,8 +204,8 @@ $("btnLogs").onclick=()=>api("/api/open-logs",{});
 $("btnNgrok").onclick=e=>act(e.target,async()=>{const r=await api("/api/ngrok-update",{});alert(r.output||"完成")});
 $("btnExport").onclick=e=>act(e.target,async()=>{const r=await fetch("/api/export",{method:"POST",headers:H,body:JSON.stringify({passphrase:$("expPw").value})});if(!r.ok)throw new Error((await r.json()).error);const b=await r.blob();const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download="zotero-mcp-backup.zmcp";a.click()});
 document.querySelector("details summary").parentElement;
-document.querySelectorAll("#main details")[0].addEventListener("toggle",async ev=>{if(!ev.target.open)return;const c=await api("/api/credentials");
- const items=[["第一道 用户名",c.basic_user],["第一道 密码",c.basic_password],["管理员密码",c.admin_password]];
+$("credDetails").addEventListener("toggle",async ev=>{if(!ev.target.open)return;const c=await api("/api/credentials");
+ const items=(c.basic_user?[["第一道 用户名",c.basic_user],["第一道 密码",c.basic_password]]:[]).concat([["管理员密码",c.admin_password]]);
  $("cred").innerHTML="";items.forEach(([k,v])=>{const a=document.createElement("span");a.textContent=k;const b=document.createElement("code");b.textContent=v;const btn=document.createElement("button");btn.textContent="复制";btn.onclick=()=>navigator.clipboard.writeText(v);$("cred").append(a,b,btn)})});
 let ai4={};
 function renderAi4(names){const sel=new Set(ai4.selected),w=new Set(ai4.write),r=new Set(ai4.risky);
