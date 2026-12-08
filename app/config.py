@@ -31,14 +31,29 @@ class Config:
     openai_enabled: bool = False          # also allow ChatGPT's published connector egress ranges
     openai_cidrs: list = field(default_factory=list)      # last good copy of that list
     openai_list_time: str = ""            # its creationTime, as published by OpenAI
-    openai_checked_at: float = 0.0        # epoch seconds of the last successful download            # shared with the ZoteroMCP Bridge plugin in Zotero (X-ZMC-Token)
+    openai_checked_at: float = 0.0        # epoch seconds of the last successful download
+    tunnel: str = "ngrok"                 # "ngrok" | "cloudflare"
+    cf_api_token: str = ""                # Cloudflare API token (Tunnel, Filter Lists, DNS, Zone WAF: edit)
+    cf_hostname: str = ""                 # e.g. zotero.example.com
+    cf_account_id: str = ""               # filled in by cloudflare.provision()
+    cf_zone_id: str = ""
+    cf_tunnel_id: str = ""
+    cf_tunnel_token: str = ""
+    cf_list_id: str = ""
+
+    @property
+    def public_host(self) -> str:
+        return self.cf_hostname if self.tunnel == "cloudflare" else self.domain
 
     @property
     def public_url(self) -> str:
-        return f"https://{self.domain}" if self.domain else ""
+        return f"https://{self.public_host}" if self.public_host else ""
 
     @property
     def configured(self) -> bool:
+        if self.tunnel == "cloudflare":
+            return bool(self.cf_api_token and self.cf_hostname and self.cf_tunnel_token
+                        and self.cf_zone_id and self.cf_list_id and self.admin_password)
         return bool(self.ngrok_authtoken and self.domain and self.admin_password
                     and self.basic_user and self.basic_password)
 

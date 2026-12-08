@@ -10,7 +10,7 @@ import urllib.request
 
 from . import autostart, bridge
 from . import config as cfgmod
-from . import ngrok, providers
+from . import cloudflare, ngrok, providers
 from .paths import IS_WIN, logs_dir, self_command
 
 log = logging.getLogger("zotero-mcp-connector")
@@ -149,6 +149,12 @@ class Services:
             for p in psutil.process_iter(["name"]):
                 if (p.info.get("name") or "").lower() in ("ngrok", "ngrok.exe"):
                     p.kill()
+                elif (p.info.get("name") or "").lower() in ("cloudflared", "cloudflared.exe"):
+                    try:                                  # only ours: the one using our metrics address
+                        if cloudflare.METRICS in " ".join(p.cmdline()):
+                            p.kill()
+                    except (psutil.AccessDenied, psutil.NoSuchProcess):
+                        pass
         except Exception:
             pass
 
@@ -188,19 +194,22 @@ class Services:
                 self.note("MCP 服务器 90 秒内未就绪")
                 return False
 
+            name = "Cloudflare" if cfg.tunnel == "cloudflare" else "ngrok"
             try:
-                self.tunnel = ngrok.start(cfg)
+                if cfg.tunnel == "cloudflare":
+                    cloudflare.apply_policy(cfg)          # allow-list may have changed while we were off
+                self.tunnel = self._start_tunnel(cfg)
             except Exception as e:
-                self.note(f"ngrok 启动失败：{e}")
+                self.note(f"{name} 启动失败：{e}")
                 return False
-            for _ in range(30):
+            for _ in range(45):
                 if self._tunnel_up(cfg):
                     self.note("已启动：服务器与隧道在线")
                     return True
                 if self.tunnel.poll() is not None:
                     break
                 time.sleep(1)
-            self.note("ngrok 隧道未建立，查看 logs/ngrok.log")
+            self.note(f"{name} 隧道未建立，查看 logs/{'cloudflared' if cfg.tunnel == 'cloudflare' else 'ngrok'}.log")
             return False
 
     def stop(self, keep_paused_flag: bool = False) -> None:
@@ -243,10 +252,18 @@ class Services:
         self.note(f"ChatGPT 访问已{'开启' if enabled else '关闭'}")
         return {"enabled": cfg.openai_enabled, "count": len(cfg.openai_cidrs), "list_time": cfg.openai_list_time}
 
+    @staticmethod
+    def _start_tunnel(cfg):
+        return cloudflare.start(cfg) if cfg.tunnel == "cloudflare" else ngrok.start(cfg)
+
     def restart_tunnel(self) -> None:
-        """Re-apply the traffic policy (e.g. auth mode on/off) without touching the server."""
+        """Re-apply the access policy (auth mode on/off, allow-list change) without touching the server.
+        ngrok reads its policy at start, so it restarts; Cloudflare's policy is a WAF rule, updated in place."""
         with self.lock:
             cfg = cfgmod.load()
+            if cfg.tunnel == "cloudflare":
+                cloudflare.apply_policy(cfg)
+                return
             self._kill(self.tunnel)
             self.tunnel = ngrok.start(cfg)
 
@@ -280,6 +297,8 @@ class Services:
     # ---------- health ----------
     @staticmethod
     def _tunnel_up(cfg) -> bool:
+        if cfg.tunnel == "cloudflare":
+            return http_code(f"http://{cloudflare.METRICS}/ready", 3) == 200
         data = http_json(f"{NGROK_API}/tunnels")
         if not data:
             return False
@@ -290,7 +309,7 @@ class Services:
         st = {
             "configured": cfg.configured,
             "paused": cfg.paused,
-            "url": f"{cfg.public_url}/mcp" if cfg.domain else "",
+            "url": f"{cfg.public_url}/mcp" if cfg.public_host else "",
             "zotero": http_code(ZOTERO_API, 3),
             "server": mcp_server_up(cfg.port, 3),
             "tunnel": self._tunnel_up(cfg) if cfg.configured else False,

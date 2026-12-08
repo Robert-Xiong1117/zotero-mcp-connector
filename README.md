@@ -14,9 +14,9 @@
 | 层 | 措施 |
 |---|---|
 | 本机 | MCP 服务器只监听 `127.0.0.1` |
-| 通道 | ngrok 出站 TLS 隧道，无需路由器端口映射 |
+| 通道 | 出站 TLS 隧道（ngrok 或 Cloudflare Tunnel），无需路由器端口映射，本机不开放端口 |
 | 边缘 | IP 白名单只放行 Anthropic 出站段 `160.79.104.0/21`（可选再放行 ChatGPT 官方发布的出站段，见下文）；授权模式临时放行本机 IP，到时自动收回 |
-| 登录页 | ngrok Basic Auth（第一道）+ zotero-mcp-lite 管理员密码（第二道） |
+| 登录页 | ngrok：Basic Auth（第一道）+ 管理员密码（第二道）。Cloudflare：登录页平时完全关闭，只在授权模式下对你的 IP 开放 + 管理员密码 |
 | 访问令牌 | OAuth 2.1，令牌只在 claude.ai 与你的电脑之间 |
 
 ## 安装
@@ -100,6 +100,36 @@ claude.ai → 设置 → 连接器 → 本连接器 → 工具权限：把 `zote
 - **DeepSeek Harness**：插件 patch（`cordis.patch.yml`，使用 `@deepseek-ai/dsh-mcp-client`，`transport: stdio`）；
   服务器名为 `zoteromcp`，DeepSeek 中工具显示为 `mcp__zoteromcp__<工具名>`，可与已有的其他 Zotero MCP（如 zotero-mcp-server，服务器名 `zotero`）**并存**，工具名不会冲突；
 - **Claude Desktop、Cursor 等**：`mcpServers` JSON。
+
+## Cloudflare 隧道：没有 ngrok 提示页（v1.5.0 起）
+ngrok 免费版会在每个**浏览器**访问前插一页「You are about to visit…」。连接器登录正好要在浏览器里完成，
+而 Claude 桌面端和 PPT 加载项的登录窗口跳不过这一页。改用 Cloudflare Tunnel 加你自己的域名就没有这一页，
+其余功能和安全措施不变。
+
+**准备（一次性）**
+1. 一个域名，添加到 Cloudflare（免费套餐），状态显示 Active。
+2. Cloudflare → My Profile → API Tokens → Create Custom Token，权限：
+   - Account · Cloudflare Tunnel · Edit
+   - Account · Account Filter Lists · Edit
+   - Zone · DNS · Edit
+   - Zone · Zone WAF · Edit
+
+   Zone Resources 选你的域名。
+
+**设置**
+控制面板 →「隧道」→「Cloudflare 隧道设置」，填一个主机名（如 `zotero.example.com`）和 API 令牌，点「配置 / 修复 Cloudflare」。
+程序会自动创建：命名隧道、DNS 记录、IP 列表 `zoteromcp_allow`、防火墙规则（排在第一条），并开启 30 分钟授权模式。
+首次设置时也可以在「首次设置」页直接选 Cloudflare。
+
+**然后在 claude.ai 用新地址重新添加连接器**：地址变成 `https://你的主机名/mcp`，旧的 ngrok 连接器可以删掉。
+登录时只需管理员密码（面板「查看登录凭证」）。
+
+**防火墙规则做了什么**
+- 不在白名单（`zoteromcp_allow` 列表）里的来源一律拦截，请求到不了你的电脑。
+- `/authorize` 登录页平时对所有人关闭；授权模式期间只对你当前的公网 IP 开放。
+- 授权模式开关只改这条规则，不重启隧道，几秒钟生效。
+
+免费套餐限制：自定义防火墙规则 5 条、IP 列表 1 个，本程序各用 1 个。想切回 ngrok，在同一处点「切回 ngrok」。
 
 ## 常见问题
 
