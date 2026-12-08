@@ -11,7 +11,11 @@
   Mac 打包版里的 Python 不读取 macOS 钥匙串，自带的默认证书文件在用户电脑上也不存在。现在启动时改用随程序打包的 certifi 证书，
   并传给服务器子进程。Windows 版使用系统证书库，不受影响；用户自己设置了 `SSL_CERT_FILE` 时保持不变。
 
+- **授权模式报「无法获取本机公网 IP」后无路可走。** 查询公网 IP 的服务从 2 个增加到 5 个，HTTPS 全部失败时再用一个普通 HTTP 服务兜底；
+  失败时报错里写明真实原因并记入日志；仍然查不到时，面板让你手动填入公网 IP（只接受单个公网 IPv4，内网地址会被拒绝）。
+
 ### 测试
+- `tests/test_public_ip.py`：HTTPS 失败时用 HTTP 兜底；全部失败时报出真实原因；拒绝非 IP 的返回内容；手动填写只接受公网 IPv4，且不再自动查询。
 - `tests/test_tls.py`：没有系统证书时改用 certifi，且证书能被正常加载；保留用户自己的 `SSL_CERT_FILE`；Windows 不改动。
 - `tests/test_zotero_launch.py`：ZoteroMCP 进程不再被误认为 Zotero；只有连接器在运行时会启动 Zotero；看门狗重启 Zotero 的频率限制。
 

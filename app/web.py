@@ -197,8 +197,15 @@ class Panel:
                         svc.stop()
                         return self._send(200, {"ok": True})
                     if path == "/api/auth-mode":
-                        ip = svc.enter_auth_mode(int(data.get("minutes", 15)))
-                        return self._send(200 if ip else 500, {"ip": ip} if ip else {"error": "无法获取本机公网 IP"})
+                        try:
+                            ip = svc.enter_auth_mode(int(data.get("minutes", 15)), ip=data.get("ip") or None)
+                        except ValueError as e:
+                            return self._send(400, {"error": str(e)})
+                        if ip:
+                            return self._send(200, {"ip": ip})
+                        reason = (svc.last_ip_errors or ["未知原因"])[0]
+                        return self._send(500, {"error": "无法自动获取本机公网 IP（" + reason + "）",
+                                                "need_ip": True})
                     if path == "/api/auth-mode-end":
                         svc.exit_auth_mode()
                         return self._send(200, {"ok": True})

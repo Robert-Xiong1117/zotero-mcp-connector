@@ -162,7 +162,12 @@ $("btnLegacy").onclick=e=>act(e.target,async()=>{const r=await api("/api/import-
 $("btnImport").onclick=e=>act(e.target,async()=>{const f=$("impFile").files[0];if(!f)throw new Error("请选择配置包");const r=await fetch("/api/import",{method:"POST",headers:{"X-Token":T,"X-Passphrase":$("impPw").value},body:await f.arrayBuffer()});if(!r.ok)throw new Error((await r.json()).error)});
 $("btnStart").onclick=e=>act(e.target,()=>api("/api/start",{}));
 $("btnStop").onclick=e=>act(e.target,()=>api("/api/stop",{}));
-$("btnAuth").onclick=e=>act(e.target,()=>api("/api/auth-mode",{minutes:15}));
+$("btnAuth").onclick=e=>act(e.target,async()=>{try{await api("/api/auth-mode",{minutes:15})}catch(err){
+  // Lookup failed: let the user type the address (shown at https://api.ipify.org in any browser).
+  const ip=prompt(err.message+"\n\n请在浏览器打开 https://api.ipify.org ，把显示的公网 IP 填在下面：");
+  if(!ip)return;
+  await api("/api/auth-mode",{minutes:15,ip:ip.trim()});
+}});
 $("btnAuthEnd").onclick=e=>act(e.target,()=>api("/api/auth-mode-end",{}));
 $("btnCopy").onclick=()=>{navigator.clipboard.writeText($("url").value);$("btnCopy").textContent="已复制";setTimeout(()=>$("btnCopy").textContent="复制",1500)};
 $("auto").onchange=e=>api("/api/autostart",{enabled:e.target.checked}).then(refresh);
