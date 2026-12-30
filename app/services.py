@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import socket
 import subprocess
 import threading
 import time
@@ -89,7 +90,80 @@ def public_ip() -> str:
     return lookup_public_ip()[0]
 
 
+# Any one of these resolving means the network is usable (both tunnels start by looking up names).
+NETWORK_PROBE_HOSTS = ("api.cloudflare.com", "region1.v2.argotunnel.com", "api.ngrok.com", "www.apple.com")
+
+
+def network_up() -> bool:
+    """False while the computer is offline, e.g. just after waking from sleep ([Errno 8] nodename nor servname)."""
+    for host in NETWORK_PROBE_HOSTS:
+        try:
+            socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def is_network_error(e: Exception) -> bool:
+    """The request never got an answer (offline, DNS, timeout), as opposed to being refused by the service."""
+    return isinstance(e, OSError) and not isinstance(e, urllib.error.HTTPError)
+
+
+class HealthAlerts:
+    """Turns the 10-second status checks into notifications.
+
+    One slow answer is not an outage: a component must fail THRESHOLD checks in a row before the user hears
+    about it, once per outage. Shorter failures only go to the log, so they can still be looked up."""
+    THRESHOLD = 3
+
+    def __init__(self):
+        self.failing = {}          # component -> [consecutive failures, time of the first one]
+
+    def update(self, st: dict) -> list:
+        """Components whose outage has just been confirmed."""
+        if st.get("level") == "idle":              # paused / not set up
+            self.failing.clear()
+            return []
+        if st.get("starting"):                     # our own restart takes the server down on purpose
+            return []
+        confirmed = []
+        names = component_names(st)
+        for key, up in (("zotero", st.get("zotero") == 200), ("server", st.get("server")), ("tunnel", st.get("tunnel"))):
+            if up:
+                f = self.failing.pop(key, None)
+                if f:
+                    log.info("已恢复：%s（连续 %d 次检查失败，约 %d 秒）", names[key], f[0], time.time() - f[1])
+                continue
+            f = self.failing.setdefault(key, [0, time.time()])
+            f[0] += 1
+            if f[0] == 1:
+                log.info("检查未通过：%s（zotero=%s server=%s tunnel=%s）", names[key],
+                         st.get("zotero"), st.get("server"), st.get("tunnel"))
+            if f[0] == self.THRESHOLD:
+                confirmed.append(key)
+        return confirmed
+
+
+def component_names(st: dict) -> dict:
+    return {"zotero": "Zotero 本地接口", "server": "MCP 服务器",
+            "tunnel": f"{st.get('tunnel_name') or 'ngrok'} 隧道"}
+
+
+def alert_text(keys, st: dict, online: bool) -> str:
+    names = component_names(st)
+    parts = []
+    if "zotero" in keys:
+        parts.append("Zotero 没有响应，请确认它已打开。")
+    down = [names[k] for k in ("server", "tunnel") if k in keys]
+    if down:
+        parts.append(f"{'、'.join(down)}已断开，" + ("正在自动恢复。" if online else "电脑没有网络，联网后自动恢复。"))
+    return "".join(parts)
+
+
 class Services:
+    RESTART_AFTER = 2             # watchdog checks (one a minute) a live but unresponsive process gets
+
     def __init__(self):
         self.lock = threading.RLock()
         self.server = None
@@ -100,6 +174,10 @@ class Services:
         self._providers_tried = 0.0
         self._zotero_launch_tried = 0.0
         self.last_ip_errors = []
+        self.starting = False
+        self._policy_pending = False      # Cloudflare's rule may be older than our settings
+        self._unhealthy = 0
+        self._offline_noted = False
 
     # ---------- helpers ----------
     ZOTERO_RELAUNCH_INTERVAL = 600   # seconds; gives a slow start time to finish and doesn't fight a user who quit it
@@ -161,6 +239,14 @@ class Services:
     # ---------- lifecycle ----------
     def start(self) -> bool:
         with self.lock:
+            self.starting = True
+            try:
+                return self._start()
+            finally:
+                self.starting = False
+
+    def _start(self) -> bool:
+        with self.lock:
             cfg = cfgmod.load()
             if not cfg.configured:
                 self.note("尚未完成设置")
@@ -197,7 +283,7 @@ class Services:
             name = "Cloudflare" if cfg.tunnel == "cloudflare" else "ngrok"
             try:
                 if cfg.tunnel == "cloudflare":
-                    cloudflare.apply_policy(cfg)          # allow-list may have changed while we were off
+                    self._apply_policy_or_defer(cfg)      # allow-list may have changed while we were off
                 self.tunnel = self._start_tunnel(cfg)
             except Exception as e:
                 self.note(f"{name} 启动失败：{e}")
@@ -256,13 +342,28 @@ class Services:
     def _start_tunnel(cfg):
         return cloudflare.start(cfg) if cfg.tunnel == "cloudflare" else ngrok.start(cfg)
 
+    def _apply_policy_or_defer(self, cfg) -> None:
+        """Offline, keep the rule already stored at Cloudflare (it stays in force there) and retry later,
+        rather than leaving the tunnel down. A refusal by Cloudflare still stops the start."""
+        self._policy_pending = True
+        try:
+            cloudflare.apply_policy(cfg)
+        except Exception as e:
+            if not is_network_error(e):
+                raise
+            self.note("暂时连不上 Cloudflare，先沿用已有防火墙规则，联网后补更新")
+            return
+        self._policy_pending = False
+
     def restart_tunnel(self) -> None:
         """Re-apply the access policy (auth mode on/off, allow-list change) without touching the server.
         ngrok reads its policy at start, so it restarts; Cloudflare's policy is a WAF rule, updated in place."""
         with self.lock:
             cfg = cfgmod.load()
             if cfg.tunnel == "cloudflare":
+                self._policy_pending = True               # stays set if this fails; the watchdog retries
                 cloudflare.apply_policy(cfg)
+                self._policy_pending = False
                 return
             self._kill(self.tunnel)
             self.tunnel = ngrok.start(cfg)
@@ -309,6 +410,8 @@ class Services:
         st = {
             "configured": cfg.configured,
             "paused": cfg.paused,
+            "starting": self.starting,
+            "tunnel_name": "Cloudflare" if cfg.tunnel == "cloudflare" else "ngrok",
             "url": f"{cfg.public_url}/mcp" if cfg.public_host else "",
             "zotero": http_code(ZOTERO_API, 3),
             "server": mcp_server_up(cfg.port, 3),
@@ -349,6 +452,44 @@ class Services:
         return st
 
     # ---------- watchdog ----------
+    def retry_policy(self, cfg) -> None:
+        """Send the firewall rule that could not be sent earlier. Matters most when authorisation mode ended
+        while offline: until this succeeds, Cloudflare still lets that one IP reach the sign-in page."""
+        if not self._policy_pending or cfg.tunnel != "cloudflare":
+            return
+        try:
+            self.restart_tunnel()                         # Cloudflare: rule update only, no restart
+        except Exception as e:
+            if not is_network_error(e):
+                self.note(f"防火墙规则更新失败：{e}")
+            return                                        # still pending: next minute
+        self.note("防火墙规则已补更新")
+
+    def recover(self, cfg, st: dict) -> None:
+        """One watchdog step while Zotero is up: restart only when that can help.
+
+        Offline, a restart would kill a tunnel that reconnects by itself and could not start a new one."""
+        healthy = st["server"] and st["tunnel"]
+        if healthy:
+            self._unhealthy = 0
+            self._offline_noted = False
+            return
+        if not network_up():
+            self._unhealthy = 0                           # after reconnecting, give the tunnel time to come back
+            if not self._offline_noted:
+                self._offline_noted = True
+                self.note("电脑没有网络，等联网后再恢复")
+            return
+        self._offline_noted = False
+        self._unhealthy += 1
+        exited = any(p is None or p.poll() is not None for p in (self.server, self.tunnel))
+        if not exited and self._unhealthy < self.RESTART_AFTER:
+            return
+        self._unhealthy = 0
+        names = component_names(st)
+        self.note(f"检测到异常（{'、'.join(names[k] for k in ('server', 'tunnel') if not st[k])}），自动重启")
+        self.start()
+
     def watchdog(self, interval: int = 60) -> None:
         def loop():
             time.sleep(5)
@@ -365,12 +506,12 @@ class Services:
                         elif cfg.openai_checked_at > self._providers_tried - 5:
                             cfgmod.save(cfg)      # unchanged, but remember when we last checked
                     if cfg.configured and not cfg.paused:
+                        self.retry_policy(cfg)
                         st = self.status()
                         if st["zotero"] != 200:
                             self.relaunch_zotero_if_down(st)   # server/tunnel can't help until Zotero is back
-                        elif not (st["server"] and st["tunnel"]):
-                            self.note("检测到异常，自动重启")
-                            self.start()
+                        else:
+                            self.recover(cfg, st)
                 except Exception as e:
                     log.exception("watchdog: %s", e)
                 self._stop.wait(interval)
