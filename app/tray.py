@@ -5,6 +5,7 @@ import time
 import pystray
 
 from .icons import make_icon
+from .services import HealthAlerts, alert_text, network_up
 
 LABEL = {"ok": "在线", "warn": "部分异常", "bad": "离线", "idle": "已停止"}
 
@@ -32,17 +33,23 @@ def run_tray(services, panel, on_quit):
 
     def updater():
         last = None
+        alerts = HealthAlerts()
         while True:
             try:
-                lv = services.status().get("level", "idle")
+                st = services.status()
+                confirmed = alerts.update(st)
+                if confirmed:
+                    text = alert_text(confirmed, st, network_up())
+                    services.note(text)
+                    if getattr(icon, "HAS_NOTIFICATION", False):
+                        try:
+                            icon.notify(text, "Zotero MCP")
+                        except Exception:
+                            pass
+                lv = st.get("level", "idle")
                 if lv != last:
                     icon.icon = icons[lv]
                     icon.title = f"Zotero MCP - {LABEL[lv]}"
-                    if last == "ok" and lv in ("warn", "bad") and getattr(icon, "HAS_NOTIFICATION", False):
-                        try:
-                            icon.notify("服务出现异常，正在自动恢复。", "Zotero MCP")
-                        except Exception:
-                            pass
                     last = lv
             except Exception:
                 pass
